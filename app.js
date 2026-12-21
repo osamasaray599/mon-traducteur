@@ -809,6 +809,8 @@ async function translateMyMemory(text, from, to) {
 
 /* A sentence he repeats ("أيوه", "تمام", a price) should not cost a round trip. */
 const translationCache = new Map();
+/* Keys whose answer came from the machine fallback, so a repeat keeps saying so. */
+const fallbackKeys = new Set();
 const PROVIDER_COOLDOWN_MS = 5 * 60 * 1000;
 
 function cacheKey(text, from, to) { return from + '|' + to + '|' + (state.settings.glossary ? 1 : 0) + (state.settings.pro ? 1 : 0) + '|' + text; }
@@ -1122,7 +1124,7 @@ async function translateText(text, from, to, options = {}) {
   const key = cacheKey(original, from, to);
   if (translationCache.has(key)) {
     state.lastProvider = 'cached';
-    state.lastFallback = false;
+    state.lastFallback = fallbackKeys.has(key);
     return translationCache.get(key);
   }
   if (to === 'fr' && state.settings.pro && !options.noFormula) {
@@ -1143,6 +1145,7 @@ async function translateText(text, from, to, options = {}) {
     try {
       const result = await llmTranslate(text, from, to, 'translate');
       translationCache.set(key, result.text);
+      fallbackKeys.delete(key);
       state.lastFallback = false;
       return result.text;
     } catch (err) {
@@ -1155,6 +1158,7 @@ async function translateText(text, from, to, options = {}) {
   /* Reaching this line means the model did not answer and a machine translator
      will. That must be visible on the card, not only in a toast. */
   state.lastFallback = true;
+  fallbackKeys.add(key);
   const prepared = state.settings.glossary ? applyPlaces(text, from) : text;
   const now = Date.now();
   const all = [
