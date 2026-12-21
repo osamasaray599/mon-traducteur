@@ -282,8 +282,8 @@ function egyptianVoice(voices) {
 }
 
 const MALE_VOICE_HINTS = {
-  fr: [/\bpaul\b/i, /thomas/i, /daniel/i, /henri/i, /guillaume/i, /\bmale\b/i, /\bhomme\b/i, /masculin/i],
-  ar: [/maged/i, /naayf/i, /\bmale\b/i, /\bhomme\b/i, /رجال|رجل/i]
+  fr: [/\bpaul\b/i, /thomas/i, /daniel/i, /henri/i, /guillaume/i, /\bmale\b/i, /\bhomme\b/i, /masculin/i, /\bman\b/i],
+  ar: [/maged/i, /naayf/i, /shakir/i, /tarik/i, /hamza/i, /\bmale\b/i, /\bhomme\b/i, /رجال|رجل/i]
 };
 /* One voice per language, chosen once and then never changed. A man's voice when
    the phone has one; the same voice for every sentence from then on. */
@@ -293,10 +293,17 @@ function pickVoice(langKey) {
   const preferred = langKey === 'fr' ? state.settings.frVoice : state.settings.arVoice;
   if (preferred) {
     const exact = voices.find((v) => v.voiceURI === preferred);
-    if (exact) { state.lockedVoice[langKey] = exact.voiceURI; return exact; }
+    if (exact) {
+      state.lockedVoice[langKey] = exact.voiceURI;
+      state.voiceIsMale[langKey] = MALE_VOICE_HINTS[langKey].some((h) => h.test(exact.name || ''));
+      return exact;
+    }
   }
   const locked = state.lockedVoice[langKey] && voices.find((v) => v.voiceURI === state.lockedVoice[langKey]);
-  if (locked) return locked;
+  if (locked) {
+    state.voiceIsMale[langKey] = MALE_VOICE_HINTS[langKey].some((h) => h.test(locked.name || ''));
+    return locked;
+  }
   const hints = MALE_VOICE_HINTS[langKey] || [];
   let chosen = null;
   for (const hint of hints) {
@@ -396,10 +403,12 @@ async function speak(text, langKey, options = {}) {
      that is faster and he notices the wait. Otherwise the model voice, which is
      the same man in both languages. */
   const deviceVoice = pickVoice(langKey);
-  /* One voice in both languages: the server voice, which is the same man for
-     Arabic and French. The phone's own voices are two different people, and he
-     asked for one. The device voice is only the last resort. */
-  const mustUseServer = !!LLM_PROXY;
+  /* Speed first: the phone speaks whenever it has a MAN'S voice for this
+     language, because it starts at once and never runs out. With no man's voice
+     on the phone, the server voice speaks - the same man in both languages -
+     and only a phone with no voice at all ends up on its own. */
+  const deviceIsMale = state.voiceIsMale[langKey] === true;
+  const mustUseServer = !!LLM_PROXY && (!deviceVoice || !deviceIsMale);
   if (mustUseServer && LLM_PROXY && navigator.onLine) {
     try {
       const result = await serverSpeak(text, langKey, rate);
