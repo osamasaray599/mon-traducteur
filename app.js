@@ -396,10 +396,10 @@ async function speak(text, langKey, options = {}) {
      that is faster and he notices the wait. Otherwise the model voice, which is
      the same man in both languages. */
   const deviceVoice = pickVoice(langKey);
-  /* The phone's own voice answers at once; the server voice costs about three
-     seconds and only ten requests a day on the free tier. So the phone speaks
-     whenever it has any voice for this language. */
-  const mustUseServer = !deviceVoice;
+  /* One voice in both languages: the server voice, which is the same man for
+     Arabic and French. The phone's own voices are two different people, and he
+     asked for one. The device voice is only the last resort. */
+  const mustUseServer = !!LLM_PROXY;
   if (mustUseServer && LLM_PROXY && navigator.onLine) {
     try {
       const result = await serverSpeak(text, langKey, rate);
