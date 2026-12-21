@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B57D0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="مترجمي">
+<title>Mon Traducteur – مترجمي الفوري</title>
+<link rel="preconnect" href="https://script.google.com" crossorigin>
+<link rel="dns-prefetch" href="https://script.googleusercontent.com">
+<link rel="preconnect" href="https://clients5.google.com" crossorigin>
+<link rel="dns-prefetch" href="https://clients5.google.com">
+<link rel="preconnect" href="https://translate.googleapis.com" crossorigin>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<div id="bannerOffline" class="banner warn" hidden>مفيش نت. السماع والترجمة محتاجين اتصال، والصوت مش هيشتغل من غيره.</div>
+<div id="bannerUnsupported" class="banner danger" hidden></div>
+<div id="bannerMic" class="banner danger" hidden></div>
+
+<header class="top">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="9" y="2.5" width="6" height="11" rx="3"></rect>
+        <path d="M5.5 11a6.5 6.5 0 0 0 13 0"></path>
+        <path d="M12 17.5V21"></path>
+      </svg>
+    </div>
+    <div class="brand-text">
+      <h1>Mon Traducteur</h1>
+      <p>مترجمي الفوري · عربي وفرنسي</p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <button id="btnSound" class="icon-btn" aria-label="تشغيل أو إيقاف الصوت" aria-pressed="true">
+      <svg id="icoSoundOn" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M11 5 6.5 9H3v6h3.5L11 19z"></path><path d="M15.5 8.5a5 5 0 0 1 0 7"></path><path d="M18.5 5.5a9 9 0 0 1 0 13"></path>
+      </svg>
+      <svg id="icoSoundOff" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" hidden>
+        <path d="M11 5 6.5 9H3v6h3.5L11 19z"></path><path d="m16 9 5 6M21 9l-5 6"></path>
+      </svg>
+    </button>
+    <button id="btnSettings" class="icon-btn" aria-label="الإعدادات">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="3.2"></circle>
+        <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.56V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.56-1.1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.56V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.1a1.7 1.7 0 0 0 1.56 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"></path>
+      </svg>
+    </button>
+  </div>
+</header>
+
+<main id="main">
+
+  <!-- ===== اتكلم ===== -->
+  <section id="viewTranslate" class="view">
+    <div class="hero">
+      <button class="hero-btn" id="btnAr" type="button" aria-label="أتكلم عربي">
+        <span class="hero-ring" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="2.5" width="6" height="11" rx="3"></rect><path d="M5.5 11a6.5 6.5 0 0 0 13 0"></path><path d="M12 17.5V21"></path>
+          </svg>
+        </span>
+        <span class="hero-label">أتكلم عربي</span>
+        <span class="hero-sub">هتطلع فرنسي في ودن العميل</span>
+      </button>
+
+      <button class="hero-btn alt" id="btnFr" type="button" aria-label="العميل بيتكلم فرنسي">
+        <span class="hero-ring" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="2.5" width="6" height="11" rx="3"></rect><path d="M5.5 11a6.5 6.5 0 0 0 13 0"></path><path d="M12 17.5V21"></path>
+          </svg>
+        </span>
+        <span class="hero-label">العميل بيتكلم فرنسي</span>
+        <span class="hero-sub">هتطلع عربي في ودنك</span>
+      </button>
+
+      <div class="ear" id="ear">
+        <span class="ear-dot" id="earDot"></span>
+        <span class="ear-text" id="earText">جاهز</span>
+      </div>
+    </div>
+
+    <article class="result-card" id="lastCard" hidden>
+      <span class="result-flag" id="lastFlag">فرنسي</span>
+      <p class="result-dst" id="lastDst" dir="auto"></p>
+      <div class="result-tools">
+        <button class="tool-btn" id="lastReplay" type="button">اسمع تاني</button>
+        <button class="tool-btn" id="lastCopy" type="button">انسخ</button>
+      </div>
+    </article>
+
+    <button class="mini-btn" id="btnRepair" type="button">
+      <span class="mini-ico" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 7h9"></path><path d="m10 4 3 3-3 3"></path><path d="M20 17h-9"></path><path d="m14 14-3 3 3 3"></path>
+        </svg>
+      </span>
+      هتكلم فرنسي وظبّطه
+    </button>
+
+    <button class="ghost-btn" id="btnShowText" type="button" hidden>شوف النص</button>
+  </section>
+
+  <!-- ===== السجل ===== -->
+  <section id="viewHistory" class="view" hidden>
+    <div class="history-head">
+      <p class="hint">كل كلامك محفوظ على الموبايل بس.</p>
+      <button class="link-btn danger" id="btnClearHistory" type="button">امسح كل السجل</button>
+    </div>
+    <div id="historyList" class="history-list"></div>
+  </section>
+
+</main>
+
+<nav class="tabs" aria-label="أقسام التطبيق">
+  <button class="tab is-active" data-view="translate" type="button">
+    <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3"></rect><path d="M5.5 11a6.5 6.5 0 0 0 13 0"></path><path d="M12 17.5V21"></path></svg>
+    <span>اتكلم</span>
+  </button>
+  <button class="tab" data-view="history" type="button">
+    <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5l3 2"></path><circle cx="12" cy="12" r="9"></circle></svg>
+    <span>السجل</span>
+  </button>
+</nav>
+
+<!-- ===== آخر كلام ===== -->
+<dialog id="dlgText">
+  <div class="sheet">
+    <div class="sheet-head">
+      <h2>آخر كلام</h2>
+      <button class="icon-btn" id="btnCloseText" aria-label="اقفل">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"></path></svg>
+      </button>
+    </div>
+
+    <div class="side" id="heardRow" hidden>
+      <div class="side-head"><span class="chip">اللي سمعته</span></div>
+      <p class="src-text" id="heardText" dir="auto"></p>
+    </div>
+    <div class="side">
+      <div class="side-head"><span class="chip" id="chipSrc">عربي</span><button class="mini" id="btnCopySrc" type="button">انسخ</button></div>
+      <p class="src-text" id="srcText" dir="auto"></p>
+    </div>
+    <div class="divider" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16"></path><path d="m6 14 6 6 6-6"></path></svg>
+    </div>
+    <div class="side" id="meaningRow" hidden>
+      <div class="side-head"><span class="chip">معنى كلامك</span></div>
+      <p class="src-text" id="meaningText" dir="auto"></p>
+    </div>
+    <div class="side">
+      <div class="side-head"><span class="chip blue" id="chipTgt">فرنسي</span><button class="mini" id="btnCopyTgt" type="button">انسخ</button></div>
+      <p class="tgt-text" id="tgtText" dir="auto"></p>
+      <textarea class="tgt-edit" id="tgtEdit" dir="auto" rows="3" hidden></textarea>
+      <p class="tiny" id="editHint" hidden>عدّل براحتك، وبعدين دوس «انطق التعديل».</p>
+    </div>
+
+    <div class="actions">
+      <button class="act" id="btnReplay" type="button">إعادة السماع</button>
+      <button class="act" id="btnSlow" type="button">بالراحة</button>
+      <button class="act" id="btnEdit" type="button">عدّل</button>
+      <button class="act primary" id="btnSpeakEdit" type="button" hidden>انطق التعديل</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="dlgSettings">
+  <form method="dialog" class="sheet">
+    <div class="sheet-head">
+      <h2>الإعدادات</h2>
+      <button class="icon-btn" value="close" aria-label="اقفل" type="submit">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"></path></svg>
+      </button>
+    </div>
+
+    <label class="row"><span>ينطق لوحده</span><input type="checkbox" id="setAutoSpeak"></label>
+    <label class="row"><span>عدّل قبل ما ينطق</span><input type="checkbox" id="setEditBefore"></label>
+    <label class="row"><span>صوت أبطأ شوية</span><input type="checkbox" id="setSlow"></label>
+    <label class="row"><span>خط كبير</span><input type="checkbox" id="setBig"></label>
+    <label class="row"><span>قاموس الشغل ومناطق دكار</span><input type="checkbox" id="setGlossary"></label>
+    <label class="row"><span>فرنساوي شغل محترم (حضرتك · vous)</span><input type="checkbox" id="setPro"></label>
+
+    <label class="row col">
+      <span>هستنى لما تسكت خالص</span>
+      <select id="setCommit">
+        <option value="1200">متأني · ثانية وربع (أحسن حاجة)</option>
+        <option value="800">متوسط · تمنية أعشار</option>
+        <option value="500">سريع · نص ثانية</option>
+      </select>
+    </label>
+
+    <label class="row col"><span>الصوت الفرنساوي</span><select id="setFrVoice"></select></label>
+    <label class="row col"><span>الصوت العربي</span><select id="setArVoice"></select></label>
+    <p class="tiny" id="arVoiceNote" hidden></p>
+
+    <div class="diag" id="diag"></div>
+    <p class="tiny">عشان تحطه على الشاشة الرئيسية: من Chrome دوس على النقط التلاتة فوق واختار «إضافة إلى الشاشة الرئيسية».</p>
+    <p class="tiny">السماع والترجمة شغالين على النت، والنطق بصوت الموبايل. من غير نت مفيش ترجمة ولا سماع.</p>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
