@@ -21,8 +21,8 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 /* The build, and the shell cache it belongs to. The page reloads itself the
    moment the shell cache changes, so an open tab can never keep running an old
    copy after a new build is published. */
-const BUILD = 'v26';
-const SW_BUILD = 'mon-traducteur-v26';
+const BUILD = 'v27';
+const SW_BUILD = 'mon-traducteur-v27';
 
 /* Language-model proxy. It holds the API key on the server; nothing secret ships
    in this page. Left empty until the worker is deployed: while it is empty the
@@ -1827,6 +1827,45 @@ async function listenFallback(langKey, btn) {
   await runTurn(heard, dir, 'single', { heardFromAudio: true });
 }
 
+/* The recogniser is no longer the thing the turn depends on: it runs beside the
+   recorder, writes the words on screen while he speaks, and answers the turn the
+   moment it has a final sentence. The recording is the guarantee behind it. */
+function startRecogniser(langKey, handlers) {
+  if (!SR) { handlers.onError('unsupported'); return { stop() { /* ignore */ } }; }
+  const rec = new SR();
+  rec.lang = LANGS[langKey].code;
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.maxAlternatives = 1;
+  let text = '';
+  let stopped = false;
+  rec.onresult = (event) => {
+    if (stopped) return;
+    let whole = '';
+    for (let i = 0; i < event.results.length; i += 1) {
+      whole += (event.results[i][0] ? event.results[i][0].transcript : '') + ' ';
+    }
+    whole = whole.trim();
+    if (whole) text = whole;
+    const last = event.results[event.results.length - 1];
+    if (last && last.isFinal && text) { handlers.onFinal(text); return; }
+    if (handlers.onInterim && text) handlers.onInterim(text);
+  };
+  rec.onerror = (event) => {
+    const code = (event && event.error) || 'error';
+    if (code === 'aborted' || code === 'no-speech') return;
+    handlers.onError(code);
+  };
+  rec.onend = () => {
+    if (stopped) return;
+    /* It closed on its own with words we have not delivered yet: give them. */
+    if (text && handlers.onFinal) handlers.onFinal(text);
+    else if (handlers.onEnd) handlers.onEnd();
+  };
+  try { rec.start(); } catch { handlers.onError('start-failed'); }
+  return { stop() { stopped = true; try { rec.abort(); } catch { /* ignore */ } } };
+}
+
 /* The turn is built on recording, not on the browser's speech recogniser: on a
    Samsung phone that recogniser gives no interim results, no end of speech and
    hangs. The microphone capture is reliable, and the proxy writes the transcript
@@ -1896,42 +1935,63 @@ async function recordAndTranslate(langKey, repair, btn) {
   state.listening = true;
   setEar('ear', 'earDot', 'بسمعك… اتكلم', 'listen');
   acquireWakeLock();
-  let clip = null;
-  try {
-    clip = await recordClip();
-  } catch (err) {
-    state.listening = false;
-    if (btn) btn.classList.remove('is-listening');
-    releaseWakeLock();
-    const name = (err && err.name) || '';
-    if (name === 'NotAllowedError' || name === 'SecurityError') { showMicBlocked(btn); return; }
-    setEar('ear', 'earDot', 'الميكروفون مش راضي يفتح. اقفل الصفحة وافتحها تاني.', 'error');
-    return;
-  }
+
+  /* Both start on the same tap: the recogniser writes the words on screen while
+     he speaks, the recorder keeps the clip that is the guarantee. */
+  let settled = false;
+  let finalText = null;
+  let finalResolve = null;
+  const finalPromise = new Promise((resolve) => { finalResolve = resolve; });
+  const speech = startRecogniser(langKey, {
+    onInterim: (text) => { if (!settled) { showHeard(text); setEar('ear', 'earDot', 'بستنى لما تسكت…', 'wait'); } },
+    onFinal: (text) => { if (!settled) { finalText = text; finalResolve(text); } },
+    onError: () => { if (!settled) finalResolve(null); },
+    onEnd: () => { if (!settled) finalResolve(null); }
+  });
+
+  let clipResult = null;
+  const clipPromise = recordClip().then((r) => { clipResult = r; return r; }, () => ({ wav: null, reason: 'error' }));
+
+  const first = await Promise.race([
+    finalPromise.then((text) => ({ kind: 'final', text })),
+    clipPromise.then((r) => ({ kind: 'clip', r }))
+  ]);
+  settled = true;
+  speech.stop();
   state.listening = false;
   if (btn) btn.classList.remove('is-listening');
-  releaseWakeLock();
-  if (!clip || !clip.wav) {
-    setEar('ear', 'earDot', 'مسمعتش حاجة. دوس واتكلم تاني', 'idle');
-    return;
-  }
-  const stopTick = waitTicker('ear', 'earDot', 'بسمع اللي قلته…');
+  if (state.stopRecording) state.stopRecording();
+
   let heard = '';
-  let dir = langKey;
-  try {
-    const data = await postProxy({ mode: 'audio', audio: toBase64(clip.wav), mime: 'audio/wav' });
-    heard = String(data.heard || '').trim();
-    dir = data.dir || scriptOf(heard) || langKey;
-  } catch (err) {
+  if (first.kind === 'final' && first.text && first.text.trim()) {
+    heard = first.text.trim();
+    clipPromise.catch(() => {});
+  } else {
+    /* No words from the recogniser: the clip is transcribed instead. */
+    const clip = first.kind === 'clip' ? first.r : (clipResult || await clipPromise);
+    if (!clip || !clip.wav) {
+      releaseWakeLock();
+      setEar('ear', 'earDot', 'مسمعتش حاجة. دوس واتكلم تاني', 'idle');
+      return;
+    }
+    const stopTick = waitTicker('ear', 'earDot', 'بسمع اللي قلته…');
+    try {
+      const data = await postProxy({ mode: 'audio', audio: toBase64(clip.wav), mime: 'audio/wav' });
+      heard = String(data.heard || '').trim();
+    } catch (err) {
+      stopTick();
+      releaseWakeLock();
+      setEar('ear', 'earDot', 'مقدرتش أسمع الكلام. جرّب تاني', 'error');
+      return;
+    }
     stopTick();
-    setEar('ear', 'earDot', 'مقدرتش أسمع الكلام. جرّب تاني', 'error');
-    return;
   }
-  stopTick();
+  releaseWakeLock();
   if (!heard) {
     setEar('ear', 'earDot', 'مسمعتش حاجة. جرّب تاني', 'idle');
     return;
   }
+  const dir = scriptOf(heard) || langKey;
   showHeard(heard);
   await runTurn(heard, dir, 'single', { repair, heardFromAudio: true });
 }
