@@ -21,8 +21,8 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 /* The build, and the shell cache it belongs to. The page reloads itself the
    moment the shell cache changes, so an open tab can never keep running an old
    copy after a new build is published. */
-const BUILD = 'v27';
-const SW_BUILD = 'mon-traducteur-v27';
+const BUILD = 'v28';
+const SW_BUILD = 'mon-traducteur-v28';
 
 /* Language-model proxy. It holds the API key on the server; nothing secret ships
    in this page. Left empty until the worker is deployed: while it is empty the
@@ -1890,7 +1890,14 @@ async function recordClip() {
   const startedAt = performance.now();
   await new Promise((resolve) => {
     let done = false;
-    const finish = (why) => { if (done) return; done = true; reason = why; resolve(); };
+    let loop = null;
+    const finish = (why) => {
+      if (done) return;
+      done = true;
+      reason = why;
+      if (loop) { clearInterval(loop); loop = null; }
+      resolve();
+    };
     state.stopRecording = () => finish('button');
     const tick = () => {
       if (done) return;
@@ -1908,9 +1915,13 @@ async function recordClip() {
       /* Nothing said at all: give up after four seconds instead of waiting. */
       if (!speechSeen && total > 4000) { finish('nobody'); return; }
       if (total > 12000) { finish('max'); return; }
-      requestAnimationFrame(tick);
     };
-    requestAnimationFrame(tick);
+    /* A timer, not animation frames: a background tab stops the frames and the
+       recording would never end. */
+    loop = setInterval(tick, 50);
+    tick();
+    /* Belt and braces: nothing may keep the microphone open past 13 s. */
+    setTimeout(() => finish('max'), 13000);
   });
   state.stopRecording = null;
   try { rec.stop(); } catch { /* ignore */ }
