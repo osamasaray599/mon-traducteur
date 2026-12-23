@@ -21,8 +21,8 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 /* The build, and the shell cache it belongs to. The page reloads itself the
    moment the shell cache changes, so an open tab can never keep running an old
    copy after a new build is published. */
-const BUILD = 'v23';
-const SW_BUILD = 'mon-traducteur-v23';
+const BUILD = 'v24';
+const SW_BUILD = 'mon-traducteur-v24';
 
 /* Language-model proxy. It holds the API key on the server; nothing secret ships
    in this page. Left empty until the worker is deployed: while it is empty the
@@ -623,11 +623,14 @@ function startListening(langKey, handlers) {
     /* Wait for the browser to close the sentence. A pause only counts as the end
        when the recogniser marked the last words final, or when the silence is
        twice as long - so a mid-sentence breath no longer cuts him off. */
-    const settled = quiet >= commitMs && (lastIsFinal || words.length >= 2);
-    if (!settled && quiet < commitMs * 2) return;
     const words = fullText.trim().split(/\s+/).filter(Boolean);
     const letters = fullText.replace(/\s+/g, '').length;
     if (letters < 6 || (words.length < 2 && letters < 10)) return;  // a cough or a blip
+    /* A pause only counts as the end when the recogniser marked the last words
+       final, or when the words themselves are already there and the silence has
+       lasted the full setting - a mid-sentence breath no longer cuts him off. */
+    const settled = quiet >= commitMs && (lastIsFinal || words.length >= 2);
+    if (!settled && quiet < commitMs * 2) return;
     commit(fullText, true);
   }, 100);
 
@@ -1832,6 +1835,15 @@ async function startTurn(langKey, options = {}) {
   btn.classList.add('is-listening');
   setEar('ear', 'earDot', repair ? 'بسمعك… اتكلم فرنسي زي ما تقدر' : 'بسمعك… اتكلم', 'listen');
 
+  /* Declared before the recogniser starts: an error can fire synchronously from
+     start(), and these must already exist when it does. */
+  let heard = false;
+  let ticker = null;
+  const startedAt = performance.now();
+  const heardAnything = () => {
+    heard = true;
+    if (ticker) { clearInterval(ticker); ticker = null; }
+  };
   startListening(langKey, {
     onInterim: () => { heardAnything(); setEar('ear', 'earDot', 'بستنى لما تسكت…', 'wait'); },
     onFinal: async (text) => {
@@ -1860,17 +1872,11 @@ async function startTurn(langKey, options = {}) {
 
   /* A live count from the tap, so a quiet second while the phone's recogniser
      warms up never looks like a dead button. */
-  const startedAt = performance.now();
-  let heard = false;
-  const ticker = setInterval(() => {
+  ticker = setInterval(() => {
     if (heard || !state.listening) return;
     const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
     setEar('ear', 'earDot', 'بسمعك… ' + seconds + 'ث', 'listen');
   }, 200);
-  function heardAnything() {
-    heard = true;
-    clearInterval(ticker);
-  }
 }
 
 async function runTurn(text, from, mode, hooks = {}) {
