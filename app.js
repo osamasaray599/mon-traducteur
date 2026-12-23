@@ -429,7 +429,11 @@ function playPcm(b64, rate) {
 async function serverSpeak(text, langKey, rate) {
   const key = langKey + '|' + rate + '|' + text;
   const cached = await audioGet(key);
-  if (cached) return playPcm(cached, rate);
+  if (cached) {
+    /* A saved clip is the same man; only the label needed setting. */
+    state.lastVoice = 'Charon · ' + langKey.toUpperCase();
+    return playPcm(cached, rate);
+  }
   const ttsStart = performance.now();
   const response = await fetch(LLM_PROXY, {
     method: 'POST',
