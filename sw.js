@@ -1,5 +1,5 @@
 /* Caches only the app shell so it opens offline. Speech recognition and translation always need the internet. */
-const CACHE = 'mon-traducteur-v25';
+const CACHE = 'mon-traducteur-v26';
 const SHELL = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (event) => {

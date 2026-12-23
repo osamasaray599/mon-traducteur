@@ -21,8 +21,8 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 /* The build, and the shell cache it belongs to. The page reloads itself the
    moment the shell cache changes, so an open tab can never keep running an old
    copy after a new build is published. */
-const BUILD = 'v25';
-const SW_BUILD = 'mon-traducteur-v25';
+const BUILD = 'v26';
+const SW_BUILD = 'mon-traducteur-v26';
 
 /* Language-model proxy. It holds the API key on the server; nothing secret ships
    in this page. Left empty until the worker is deployed: while it is empty the
@@ -545,17 +545,32 @@ function startListening(langKey, handlers) {
   let guardTimer = null;
   let fastEnds = 0;
   let attemptAt = performance.now();
+  let speechSeen = false;
+  let lastSpeechAt = 0;
 
   const commit = (text, early) => {
     if (delivered) return;
     delivered = true;
     if (guardTimer) { clearTimeout(guardTimer); guardTimer = null; }
+    if (state.stopAndCommit) state.stopAndCommit = null;
     if (state.recTimer) { clearInterval(state.recTimer); state.recTimer = null; }
     state.listening = false;
     handlers.onFinal(text.trim(), { early: !!early });
   };
 
   rec.onstart = () => { if (token === state.recToken) state.listening = true; };
+
+  /* The browser tells us when speech starts and stops, and that is the one
+     signal that does not depend on interim results arriving at all. */
+  rec.onspeechstart = () => { speechSeen = true; lastSpeechAt = performance.now(); };
+  rec.onspeechend = () => {
+    lastSpeechAt = performance.now();
+    if (delivered || !fullText.trim()) return;
+    /* He stopped talking and we have words: do not wait for the browser's own
+       final result, translate them. */
+    setTimeout(() => { if (!delivered && token === state.recToken && fullText.trim()) commit(fullText, true); }, 250);
+  };
+  rec.onaudioend = () => { lastSpeechAt = performance.now(); };
 
   rec.onresult = (event) => {
     if (token !== state.recToken) return;
@@ -570,6 +585,13 @@ function startListening(langKey, handlers) {
     const last = event.results[event.results.length - 1];
     lastIsFinal = !!(last && last.isFinal);
     if (handlers.onInterim) handlers.onInterim(fullText);
+    /* A final result means the browser has closed the sentence. Translate it at
+       once instead of waiting for silence that may never be reported. */
+    if (lastIsFinal && fullText.trim()) {
+      setTimeout(() => {
+        if (!delivered && token === state.recToken && fullText.trim()) commit(fullText, false);
+      }, 220);
+    }
   };
 
   rec.onerror = (event) => {
@@ -617,7 +639,18 @@ function startListening(langKey, handlers) {
      recogniser ourselves and translate, instead of waiting for the browser's
      own end-of-speech result, which arrives later. */
   state.recTimer = setInterval(() => {
-    if (delivered || failed || !fullText) return;
+    if (delivered || failed) return;
+    const now = performance.now();
+    const elapsed = now - attemptAt;
+    if (!fullText) {
+      /* Nothing at all: he spoke and the recogniser gave nothing for 3.5 s, or
+         8 s have gone by. Never leave him watching «بسمعك». */
+      if (speechSeen && now - lastSpeechAt > 3500) { commit('', false); return; }
+      if (elapsed > 8000) { commit('', false); return; }
+      return;
+    }
+    /* Text but no end: 8 s is the hard cap, whatever the browser is doing. */
+    if (elapsed > 8000) { commit(fullText, true); return; }
     const commitMs = Number(state.settings.commitMs) || DEFAULT_COMMIT_MS;
     const quiet = performance.now() - lastChange;
     /* Wait for the browser to close the sentence. A pause only counts as the end
@@ -634,6 +667,11 @@ function startListening(langKey, handlers) {
     commit(fullText, true);
   }, 100);
 
+  state.stopAndCommit = () => {
+    if (delivered) return;
+    const text = fullText.trim();
+    commit(text, true);
+  };
   state.rec = rec;
   attemptAt = performance.now();
   /* If it never even opens, say so instead of leaving a dead button. */
@@ -1789,6 +1827,115 @@ async function listenFallback(langKey, btn) {
   await runTurn(heard, dir, 'single', { heardFromAudio: true });
 }
 
+/* The turn is built on recording, not on the browser's speech recogniser: on a
+   Samsung phone that recogniser gives no interim results, no end of speech and
+   hangs. The microphone capture is reliable, and the proxy writes the transcript
+   from the clip. */
+async function recordClip() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  const ctx = new Ctx();
+  const source = ctx.createMediaStreamSource(stream);
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 512;
+  source.connect(analyser);
+  const data = new Uint8Array(analyser.fftSize);
+  const rec = new MediaRecorder(stream);
+  const chunks = [];
+  rec.ondataavailable = (event) => { if (event.data && event.data.size) chunks.push(event.data); };
+  const stopped = new Promise((resolve) => { rec.onstop = resolve; });
+  rec.start();
+  let speechSeen = false;
+  let lastVoiceAt = 0;
+  let reason = 'max';
+  const startedAt = performance.now();
+  await new Promise((resolve) => {
+    let done = false;
+    const finish = (why) => { if (done) return; done = true; reason = why; resolve(); };
+    state.stopRecording = () => finish('button');
+    const tick = () => {
+      if (done) return;
+      analyser.getByteTimeDomainData(data);
+      let peak = 0;
+      for (let i = 0; i < data.length; i += 1) {
+        const v = Math.abs(data[i] - 128);
+        if (v > peak) peak = v;
+      }
+      const now = performance.now();
+      if (peak > 14) { speechSeen = true; lastVoiceAt = now; }
+      const total = now - startedAt;
+      /* He stopped talking: 0.9 s below the threshold ends the sentence. */
+      if (speechSeen && now - lastVoiceAt > 900) { finish('silence'); return; }
+      /* Nothing said at all: give up after four seconds instead of waiting. */
+      if (!speechSeen && total > 4000) { finish('nobody'); return; }
+      if (total > 12000) { finish('max'); return; }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  state.stopRecording = null;
+  try { rec.stop(); } catch { /* ignore */ }
+  await stopped;
+  stream.getTracks().forEach((track) => track.stop());
+  try { ctx.close(); } catch { /* ignore */ }
+  if (!speechSeen) return { wav: null, reason };
+  const blob = new Blob(chunks, { type: chunks[0] ? chunks[0].type : 'audio/webm' });
+  const arrayBuffer = await blob.arrayBuffer();
+  const decodeCtx = new (window.AudioContext || window.webkitAudioContext)();
+  const decoded = await decodeCtx.decodeAudioData(arrayBuffer.slice(0));
+  try { decodeCtx.close(); } catch { /* ignore */ }
+  return { wav: encodeWav(decoded), reason };
+}
+
+async function recordAndTranslate(langKey, repair, btn) {
+  if (!audioPathAvailable()) {
+    setEar('ear', 'earDot', 'المتصفح ده مش بيسجل. افتح اللينك من Google Chrome.', 'error');
+    if (btn) btn.classList.remove('is-listening');
+    return;
+  }
+  state.listening = true;
+  setEar('ear', 'earDot', 'بسمعك… اتكلم', 'listen');
+  acquireWakeLock();
+  let clip = null;
+  try {
+    clip = await recordClip();
+  } catch (err) {
+    state.listening = false;
+    if (btn) btn.classList.remove('is-listening');
+    releaseWakeLock();
+    const name = (err && err.name) || '';
+    if (name === 'NotAllowedError' || name === 'SecurityError') { showMicBlocked(btn); return; }
+    setEar('ear', 'earDot', 'الميكروفون مش راضي يفتح. اقفل الصفحة وافتحها تاني.', 'error');
+    return;
+  }
+  state.listening = false;
+  if (btn) btn.classList.remove('is-listening');
+  releaseWakeLock();
+  if (!clip || !clip.wav) {
+    setEar('ear', 'earDot', 'مسمعتش حاجة. دوس واتكلم تاني', 'idle');
+    return;
+  }
+  const stopTick = waitTicker('ear', 'earDot', 'بسمع اللي قلته…');
+  let heard = '';
+  let dir = langKey;
+  try {
+    const data = await postProxy({ mode: 'audio', audio: toBase64(clip.wav), mime: 'audio/wav' });
+    heard = String(data.heard || '').trim();
+    dir = data.dir || scriptOf(heard) || langKey;
+  } catch (err) {
+    stopTick();
+    setEar('ear', 'earDot', 'مقدرتش أسمع الكلام. جرّب تاني', 'error');
+    return;
+  }
+  stopTick();
+  if (!heard) {
+    setEar('ear', 'earDot', 'مسمعتش حاجة. جرّب تاني', 'idle');
+    return;
+  }
+  showHeard(heard);
+  await runTurn(heard, dir, 'single', { repair, heardFromAudio: true });
+}
+
 function audioPathAvailable() {
   return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder && window.AudioContext);
 }
@@ -1813,10 +1960,12 @@ async function startTurn(langKey, options = {}) {
   const allButtons = [$('btnAr'), $('btnFr'), $('btnRepair'), $('btnAuto')];
   if (state.autoOn) { state.autoOn = false; }
 
+  /* The same button that starts the recording stops it and translates it. */
   if (state.listening && state.currentLang === langKey && state.repairMode === repair) {
-    stopRecognition();
+    const stop = state.stopRecording;
+    if (stop) stop();
     btn.classList.remove('is-listening');
-    setEar('ear', 'earDot', 'وقفت', 'idle');
+    setEar('ear', 'earDot', 'وقفت، بجيب اللي قلته', 'wait');
     return;
   }
   if (!navigator.onLine) {
@@ -1828,57 +1977,11 @@ async function startTurn(langKey, options = {}) {
   /* Open the audio path inside his tap, so the answer can speak itself later
      without another tap. */
   unlockAudio();
-  acquireWakeLock();
-  const mic = await micPermission();
-  if (mic === 'denied') { showMicBlocked(btn); return; }
   state.currentLang = langKey;
   state.repairMode = repair;
   allButtons.forEach((b) => { if (b && b !== btn) b.classList.remove('is-listening'); });
   btn.classList.add('is-listening');
-  setEar('ear', 'earDot', repair ? 'بسمعك… اتكلم فرنسي زي ما تقدر' : 'بسمعك… اتكلم', 'listen');
-
-  /* Declared before the recogniser starts: an error can fire synchronously from
-     start(), and these must already exist when it does. */
-  let heard = false;
-  let ticker = null;
-  const startedAt = performance.now();
-  const heardAnything = () => {
-    heard = true;
-    if (ticker) { clearInterval(ticker); ticker = null; }
-  };
-  startListening(langKey, {
-    onInterim: () => { heardAnything(); setEar('ear', 'earDot', 'بستنى لما تسكت…', 'wait'); },
-    onFinal: async (text) => {
-      heardAnything();
-      btn.classList.remove('is-listening');
-      if (!text) { setEar('ear', 'earDot', 'مسمعتش حاجة', 'error'); return; }
-      /* Show what it heard at once, before the translation exists, so he can see
-         it is working and see whether it heard him right. */
-      if (!repair) showHeard(text);
-      await runTurn(text, langKey, 'single', { repair });
-    },
-    onError: (code) => {
-      heardAnything();
-      btn.classList.remove('is-listening');
-      setEar('ear', 'earDot', recognitionMessage(code), 'error');
-      showMicBanner(code);
-    },
-    onDead: () => {
-      heardAnything();
-      btn.classList.remove('is-listening');
-      setEar('ear', 'earDot', 'السماع مش شغال، هسجل وأسمعك', 'wait');
-      listenFallback(langKey, btn);
-    },
-    onEnd: () => { heardAnything(); btn.classList.remove('is-listening'); }
-  });
-
-  /* A live count from the tap, so a quiet second while the phone's recogniser
-     warms up never looks like a dead button. */
-  ticker = setInterval(() => {
-    if (heard || !state.listening) return;
-    const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
-    setEar('ear', 'earDot', 'بسمعك… ' + seconds + 'ث', 'listen');
-  }, 200);
+  await recordAndTranslate(langKey, repair, btn);
 }
 
 async function runTurn(text, from, mode, hooks = {}) {
@@ -2319,7 +2422,10 @@ function bind() {
   window.addEventListener('online', updateConnection);
   window.addEventListener('offline', updateConnection);
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopRecognition();
+    if (document.hidden) {
+      stopRecognition();
+      if (state.stopRecording) state.stopRecording();
+    }
     else if (state.conv.active && !state.conv.paused) acquireWakeLock();
   });
 }
