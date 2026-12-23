@@ -478,7 +478,9 @@ async function speak(text, langKey, options = {}) {
       return await serverSpeak(text, langKey, rate);
     } catch (err) {
       const message = String((err && err.message) || '');
-      if (message.indexOf('budget') !== -1 || message.indexOf('429') !== -1) markTtsSpent();
+      /* Only a real «budget spent» silences the model voice for the day. A busy
+         model is tried again on the next sentence. */
+      if (message.indexOf('budget') !== -1) markTtsSpent();
     }
   }
   /* Never silent, and never a mystery: the phone speaks and the card says so. */
