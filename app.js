@@ -21,8 +21,8 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 /* The build, and the shell cache it belongs to. The page reloads itself the
    moment the shell cache changes, so an open tab can never keep running an old
    copy after a new build is published. */
-const BUILD = 'v24';
-const SW_BUILD = 'mon-traducteur-v24';
+const BUILD = 'v25';
+const SW_BUILD = 'mon-traducteur-v25';
 
 /* Language-model proxy. It holds the API key on the server; nothing secret ships
    in this page. Left empty until the worker is deployed: while it is empty the
@@ -1717,7 +1717,9 @@ function clearRetry() {
 /* The card says when the phone had to speak instead of the model voice, and
    when nothing started at all, so a silent turn is never a mystery. */
 function noteNoAudio(ear) {
-  toast('الصوت مشتغلش — دوس «اسمع تاني»');
+  toast(ttsBudgetSpent()
+    ? 'صوت الموديل خلص النهاردة ويرجع بكرة — دوس «اسمع تاني»'
+    : 'الصوت مشتغلش — دوس «اسمع تاني»');
   if (ear) setEar(ear[0], ear[1], 'الصوت مشتغلش — دوس «اسمع تاني»', 'wait');
 }
 
