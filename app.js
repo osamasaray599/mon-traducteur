@@ -18,6 +18,12 @@ const DEFAULT_COMMIT_MS = 1200;
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 
+/* The build, and the shell cache it belongs to. The page reloads itself the
+   moment the shell cache changes, so an open tab can never keep running an old
+   copy after a new build is published. */
+const BUILD = 'v23';
+const SW_BUILD = 'mon-traducteur-v23';
+
 /* Language-model proxy. It holds the API key on the server; nothing secret ships
    in this page. Left empty until the worker is deployed: while it is empty the
    app uses the old machine translator. */
@@ -1827,24 +1833,44 @@ async function startTurn(langKey, options = {}) {
   setEar('ear', 'earDot', repair ? 'بسمعك… اتكلم فرنسي زي ما تقدر' : 'بسمعك… اتكلم', 'listen');
 
   startListening(langKey, {
-    onInterim: () => { setEar('ear', 'earDot', 'بستنى لما تسكت…', 'wait'); },
+    onInterim: () => { heardAnything(); setEar('ear', 'earDot', 'بستنى لما تسكت…', 'wait'); },
     onFinal: async (text) => {
+      heardAnything();
       btn.classList.remove('is-listening');
       if (!text) { setEar('ear', 'earDot', 'مسمعتش حاجة', 'error'); return; }
+      /* Show what it heard at once, before the translation exists, so he can see
+         it is working and see whether it heard him right. */
+      if (!repair) showHeard(text);
       await runTurn(text, langKey, 'single', { repair });
     },
     onError: (code) => {
+      heardAnything();
       btn.classList.remove('is-listening');
       setEar('ear', 'earDot', recognitionMessage(code), 'error');
       showMicBanner(code);
     },
     onDead: () => {
+      heardAnything();
       btn.classList.remove('is-listening');
       setEar('ear', 'earDot', 'السماع مش شغال، هسجل وأسمعك', 'wait');
       listenFallback(langKey, btn);
     },
-    onEnd: () => { btn.classList.remove('is-listening'); }
+    onEnd: () => { heardAnything(); btn.classList.remove('is-listening'); }
   });
+
+  /* A live count from the tap, so a quiet second while the phone's recogniser
+     warms up never looks like a dead button. */
+  const startedAt = performance.now();
+  let heard = false;
+  const ticker = setInterval(() => {
+    if (heard || !state.listening) return;
+    const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
+    setEar('ear', 'earDot', 'بسمعك… ' + seconds + 'ث', 'listen');
+  }, 200);
+  function heardAnything() {
+    heard = true;
+    clearInterval(ticker);
+  }
 }
 
 async function runTurn(text, from, mode, hooks = {}) {
@@ -2162,6 +2188,7 @@ function renderDiagnostics() {
       : 'آخر مرة: استنى سكوت ' + (t.commitMs / 1000).toFixed(2) + ' ث · ترجمة ' + (t.translateMs / 1000).toFixed(2) + ' ث · الصوت بدأ بعد ' + (t.voiceStartMs / 1000).toFixed(2) + ' ث من آخر كلمة')
     : 'آخر مرة: لسه';
   const lines = [
+    'الإصدار: ' + BUILD,
     'السماع: ' + (SR ? 'شغال' : 'مش شغال في المتصفح ده'),
     'أصوات الموبايل: فرنساوي ' + state.voices.fr.length + ' · عربي ' + state.voices.ar.length + (egyptianVoice(state.voices.ar) ? ' · فيه صوت مصري' : ' · مفيش صوت مصري'),
     'المحرك: ' + (LLM_PROXY ? ('موديل لغوي · ' + (state.lastModel || 'Gemini')) : 'مترجم جوجل المجاني'),
@@ -2297,6 +2324,22 @@ function warmUp() {
   } catch { /* ignore */ }
 }
 
+/* A tab left open keeps running the copy it loaded. This watches the shell cache
+   name and reloads the page the moment a new build is published. */
+let reloadingForBuild = false;
+async function checkBuild() {
+  if (reloadingForBuild || !navigator.onLine) return;
+  try {
+    const text = await fetch('sw.js?build=' + Date.now(), { cache: 'no-store' }).then((r) => r.text());
+    const found = (text.match(/mon-traducteur-v\d+/) || [])[0];
+    if (found && found !== SW_BUILD) {
+      reloadingForBuild = true;
+      toast('فيه نسخة جديدة، بجدد الصفحة');
+      setTimeout(() => { try { location.reload(); } catch { /* ignore */ } }, 900);
+    }
+  } catch { /* offline or blocked: try again later */ }
+}
+
 function init() {
   window.addEventListener('error', (event) => { showProblem((event && event.message) || 'خطأ'); });
   window.addEventListener('unhandledrejection', (event) => {
@@ -2318,9 +2361,34 @@ function init() {
   setEar('ear', 'earDot', 'جاهز', 'idle');
   setEar('earConv', 'earConvDot', 'مستني', 'idle');
   warmUp();
+  checkBuild();
+  setInterval(checkBuild, 45000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkBuild(); });
   if ('serviceWorker' in navigator) {
+    const hadController = !!navigator.serviceWorker.controller;
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('sw.js').catch(() => { /* offline shell is optional */ });
+      navigator.serviceWorker.register('sw.js').then((reg) => {
+        /* Ask for the new worker at once instead of on the browser's own
+           schedule, and take it over, so a new build can never sit behind an old
+           one on his phone. */
+        try { reg.update(); } catch { /* ignore */ }
+        reg.addEventListener('updatefound', () => {
+          const worker = reg.installing;
+          if (!worker) return;
+          worker.addEventListener('statechange', () => {
+            if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+              try { worker.postMessage({ type: 'SKIP_WAITING' }); } catch { /* ignore */ }
+            }
+          });
+        });
+      }).catch(() => { /* offline shell is optional */ });
+      let swapped = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        /* Only a replacement is worth a reload; the first install is not. */
+        if (swapped || !hadController) return;
+        swapped = true;
+        try { location.reload(); } catch { /* ignore */ }
+      });
     });
   }
 }
