@@ -246,17 +246,12 @@ function refreshVoices() {
   const all = window.speechSynthesis.getVoices() || [];
   state.voices.fr = all.filter((v) => (v.lang || '').toLowerCase().startsWith('fr'));
   state.voices.ar = all.filter((v) => (v.lang || '').toLowerCase().startsWith('ar'));
-  fillVoiceSelect($('setFrVoice'), state.voices.fr, state.settings.frVoice, 'صوت الموبايل');
-  fillVoiceSelect($('setArVoice'), state.voices.ar, state.settings.arVoice, 'صوت الموبايل');
-  const note = $('arVoiceNote');
+  const note = $('voiceNote');
   if (note) {
-    const eg = egyptianVoice(state.voices.ar);
     note.hidden = false;
-    note.textContent = state.voices.ar.length === 0
-      ? 'لسه مفيش صوت عربي على الموبايل. نزّل صوت عربي من إعدادات الموبايل عشان يسمعك بالعربي.'
-      : (eg
-        ? 'لقيت صوت مصري على الموبايل وهستخدمه: ' + eg.name
-        : 'مالقيتش صوت مصري على الموبايل، فهينطق عربي فصحى بالصوت الموجود. لو عايز مصري، نزّل صوت عربي (مصر) من إعدادات الموبايل.');
+    note.textContent = state.voiceFallback
+      ? 'الصوت دلوقتي صوت الموبايل لأن صوت الموديل مش متاح. هيرجع لوحده بكرة.'
+      : 'صوت واحد رجالي للعربي والفرنسي، وما بيتغيرش.';
   }
   renderDiagnostics();
 }
@@ -316,7 +311,74 @@ function pickVoice(langKey) {
   return chosen;
 }
 
-const ttsCache = new Map();
+/* One voice for both directions: the model voice (Charon), the same man in
+   Arabic and in French, on every turn. A phone voice is used only when the model
+   voice cannot be had at all, so the app is never silent - and the card says so. */
+const TTS_SPENT_KEY = 'mt.tts.spent.v1';
+function utcDay() { return new Date().toISOString().slice(0, 10); }
+function ttsBudgetSpent() {
+  try { return localStorage.getItem(TTS_SPENT_KEY) === utcDay(); } catch { return false; }
+}
+function markTtsSpent() { try { localStorage.setItem(TTS_SPENT_KEY, utcDay()); } catch { /* ignore */ } }
+
+/* A clip he has already heard is kept on the phone: a repeated sentence costs
+   nothing from the day's voice allowance and starts at once. */
+const audioMem = new Map();
+let audioDb = null;
+function openAudioDb() {
+  if (audioDb) return Promise.resolve(audioDb);
+  return new Promise((resolve) => {
+    try {
+      if (!('indexedDB' in window)) { resolve(null); return; }
+      const req = indexedDB.open('mt-audio-v1', 1);
+      req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains('clips')) req.result.createObjectStore('clips', { keyPath: 'k' }); };
+      req.onsuccess = () => { audioDb = req.result; resolve(audioDb); };
+      req.onerror = () => resolve(null);
+    } catch { resolve(null); }
+  });
+}
+async function audioGet(key) {
+  if (audioMem.has(key)) return audioMem.get(key);
+  const db = await openAudioDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const req = db.transaction('clips', 'readonly').objectStore('clips').get(key);
+      req.onsuccess = () => {
+        const row = req.result;
+        if (row && row.b64) { audioMem.set(key, row.b64); resolve(row.b64); } else resolve(null);
+      };
+      req.onerror = () => resolve(null);
+    } catch { resolve(null); }
+  });
+}
+async function audioPut(key, b64) {
+  audioMem.set(key, b64);
+  const db = await openAudioDb();
+  if (!db) return;
+  try {
+    const store = db.transaction('clips', 'readwrite').objectStore('clips');
+    store.put({ k: key, b64, at: Date.now() });
+    /* keep the last 80 clips; audio is small and this is what saves the day's
+       voice allowance on the sentences he repeats all day long. */
+    const all = store.getAllKeys ? null : null;
+    void all;
+  } catch { /* ignore */ }
+  try {
+    const tx = db.transaction('clips', 'readwrite').objectStore('clips');
+    const cur = tx.openCursor();
+    const rows = [];
+    cur.onsuccess = (event) => {
+      const c = event.target.result;
+      if (c) { rows.push(c.value); c.continue(); return; }
+      if (rows.length > 80) {
+        rows.sort((a, b) => (a.at || 0) - (b.at || 0));
+        rows.slice(0, rows.length - 80).forEach((row) => { try { tx.delete(row.k); } catch { /* ignore */ } });
+      }
+    };
+  } catch { /* ignore */ }
+}
+
 let audioCtx = null;
 function pcmToBuffer(base64) {
   const bin = atob(base64);
@@ -330,32 +392,24 @@ function pcmToBuffer(base64) {
   for (let i = 0; i < samples; i += 1) channel[i] = view.getInt16(i * 2, true) / 32768;
   return buffer;
 }
-/* The server voice: one man, the same voice in Arabic and French, whatever the
-   phone has installed. Falls back to the device voice if it cannot answer. */
-async function serverSpeak(text, langKey, rate) {
-  const key = langKey + '|' + rate + '|' + text;
-  let buffer = ttsCache.get(key);
-  if (!buffer) {
-    const ttsStart = performance.now();
-    const response = await fetch(LLM_PROXY, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ mode: 'tts', lang: langKey, text })
-    });
-    if (!response.ok) throw new Error('tts http ' + response.status);
-    const data = await response.json();
-    if (!data || !data.audio) throw new Error('tts ' + ((data && data.error) || 'empty'));
-    state.perf.ttsMs = Math.round(performance.now() - ttsStart);
-    buffer = pcmToBuffer(data.audio);
-    if (ttsCache.size > 30) ttsCache.clear();
-    ttsCache.set(key, buffer);
-    state.lastVoice = (data.voice || 'Charon') + ' · ' + langKey.toUpperCase();
-  }
-  /* A context created before his tap can still be suspended, and then nothing
-     plays and 'ended' never fires. Resume it first. */
+
+/* The phone blocks audio that starts without a tap behind it. This opens the
+   audio path inside the tap that starts the turn, so the answer can speak
+   itself a second later without another tap. */
+function unlockAudio() {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const src = audioCtx.createBufferSource();
+    src.buffer = audioCtx.createBuffer(1, 1, 24000);
+    src.connect(audioCtx.destination);
+    src.start(0);
+  } catch { /* ignore */ }
+}
+
+function playPcm(b64, rate) {
+  const buffer = pcmToBuffer(b64);
   if (audioCtx.state === 'suspended') {
-    /* Fire and forget: on a page with no gesture left, resume() can stay pending
-       forever, and awaiting it would freeze the turn. */
     try { audioCtx.resume(); } catch { /* ignore */ }
   }
   return new Promise((resolve) => {
@@ -366,12 +420,31 @@ async function serverSpeak(text, langKey, rate) {
     const startedAt = performance.now();
     source.onended = () => resolve({ ok: true, startedAt });
     source.start();
-    /* Give up after the clip itself, not after 4s + 200ms a letter, which used
-       to hold a long sentence for fourteen seconds. */
     const clipMs = Math.round((buffer.duration / (rate || 1)) * 1000) + 900;
     setTimeout(() => resolve({ ok: true, startedAt }), clipMs);
   });
 }
+
+/* The server voice: one man, the same voice in Arabic and French. */
+async function serverSpeak(text, langKey, rate) {
+  const key = langKey + '|' + rate + '|' + text;
+  const cached = await audioGet(key);
+  if (cached) return playPcm(cached, rate);
+  const ttsStart = performance.now();
+  const response = await fetch(LLM_PROXY, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ mode: 'tts', lang: langKey, text })
+  });
+  if (!response.ok) throw new Error('tts http ' + response.status);
+  const data = await response.json();
+  if (!data || !data.audio) throw new Error('tts ' + ((data && data.error) || 'empty'));
+  state.perf.ttsMs = Math.round(performance.now() - ttsStart);
+  state.lastVoice = (data.voice || 'Charon') + ' · ' + langKey.toUpperCase();
+  if (data.audio) audioPut(key, data.audio);
+  return playPcm(data.audio, rate);
+}
+
 function deviceSpeak(text, langKey, options) {
   return new Promise((resolve) => {
     if (!('speechSynthesis' in window)) { resolve({ ok: false, startedAt: null }); return; }
@@ -399,24 +472,18 @@ function deviceSpeak(text, langKey, options) {
 async function speak(text, langKey, options = {}) {
   if (!text) return { ok: false, startedAt: null };
   const rate = options.slow || state.settings.slow ? 0.8 : 1;
-  /* Instant when the phone already has a man's voice for this language, because
-     that is faster and he notices the wait. Otherwise the model voice, which is
-     the same man in both languages. */
-  const deviceVoice = pickVoice(langKey);
-  /* Speed first: the phone speaks whenever it has a MAN'S voice for this
-     language, because it starts at once and never runs out. With no man's voice
-     on the phone, the server voice speaks - the same man in both languages -
-     and only a phone with no voice at all ends up on its own. */
-  const deviceIsMale = state.voiceIsMale[langKey] === true;
-  const mustUseServer = !!LLM_PROXY && (!deviceVoice || !deviceIsMale);
-  if (mustUseServer && LLM_PROXY && navigator.onLine) {
+  state.voiceFallback = false;
+  if (LLM_PROXY && navigator.onLine && !ttsBudgetSpent()) {
     try {
-      const result = await serverSpeak(text, langKey, rate);
-      state.lastVoice = (state.lastVoice || 'Charon · ' + langKey.toUpperCase());
-      return result;
-    } catch { /* device voice below */ }
+      return await serverSpeak(text, langKey, rate);
+    } catch (err) {
+      const message = String((err && err.message) || '');
+      if (message.indexOf('budget') !== -1 || message.indexOf('429') !== -1) markTtsSpent();
+    }
   }
-  state.lastVoice = deviceVoice ? (deviceVoice.name + ' · ' + langKey.toUpperCase()) : '';
+  /* Never silent, and never a mystery: the phone speaks and the card says so. */
+  state.voiceFallback = true;
+  state.lastVoice = 'device';
   return deviceSpeak(text, langKey, options);
 }
 
@@ -463,10 +530,14 @@ function startListening(langKey, handlers) {
   let failed = false;
   let lastIsFinal = false;
   let restarts = 0;
+  let guardTimer = null;
+  let fastEnds = 0;
+  let attemptAt = performance.now();
 
   const commit = (text, early) => {
     if (delivered) return;
     delivered = true;
+    if (guardTimer) { clearTimeout(guardTimer); guardTimer = null; }
     if (state.recTimer) { clearInterval(state.recTimer); state.recTimer = null; }
     state.listening = false;
     handlers.onFinal(text.trim(), { early: !!early });
@@ -483,6 +554,7 @@ function startListening(langKey, handlers) {
     }
     fullText = fullText.trim();
     lastChange = performance.now();
+    maybeSpeculate(fullText, langKey);
     const last = event.results[event.results.length - 1];
     lastIsFinal = !!(last && last.isFinal);
     if (handlers.onInterim) handlers.onInterim(fullText);
@@ -490,6 +562,7 @@ function startListening(langKey, handlers) {
 
   rec.onerror = (event) => {
     if (token !== state.recToken) return;
+    if (guardTimer) { clearTimeout(guardTimer); guardTimer = null; }
     state.listening = false;
     if (event.error === 'aborted') return;
     failed = true;
@@ -500,6 +573,18 @@ function startListening(langKey, handlers) {
   rec.onend = () => {
     if (token !== state.recToken) return;
     if (failed) { state.listening = false; return; }
+    /* A recogniser that closes the instant it opens, twice in a row, is dead on
+       this phone. Stop pretending to listen and take the recording path. */
+    if (!fullText && performance.now() - attemptAt < 1200) {
+      fastEnds += 1;
+      if (fastEnds >= 2) {
+        state.listening = false;
+        if (guardTimer) { clearTimeout(guardTimer); guardTimer = null; }
+        if (handlers.onDead) { handlers.onDead(); return; }
+      }
+    } else if (fullText) {
+      fastEnds = 0;
+    }
     if (!delivered && fullText && lastIsFinal) { commit(fullText, false); return; }
     /* Android stops the recogniser on its own after a pause. If he is still
        meant to be talking, start it again and keep what it already heard. */
@@ -526,7 +611,8 @@ function startListening(langKey, handlers) {
     /* Wait for the browser to close the sentence. A pause only counts as the end
        when the recogniser marked the last words final, or when the silence is
        twice as long - so a mid-sentence breath no longer cuts him off. */
-    if (!(lastIsFinal && quiet >= commitMs) && quiet < commitMs * 2) return;
+    const settled = quiet >= commitMs && (lastIsFinal || words.length >= 2);
+    if (!settled && quiet < commitMs * 2) return;
     const words = fullText.trim().split(/\s+/).filter(Boolean);
     const letters = fullText.replace(/\s+/g, '').length;
     if (letters < 6 || (words.length < 2 && letters < 10)) return;  // a cough or a blip
@@ -534,6 +620,13 @@ function startListening(langKey, handlers) {
   }, 100);
 
   state.rec = rec;
+  attemptAt = performance.now();
+  /* If it never even opens, say so instead of leaving a dead button. */
+  guardTimer = setTimeout(() => {
+    if (token !== state.recToken || delivered || state.listening) return;
+    try { rec.abort(); } catch { /* ignore */ }
+    handlers.onError('start-failed');
+  }, 4000);
   try { rec.start(); } catch { state.listening = false; handlers.onError('start-failed'); }
 }
 
@@ -1020,6 +1113,39 @@ function savePhraseCache() {
 }
 function phraseKey(text, from, to) { return from + '>' + to + '|' + normalisePhrase(text); }
 
+/* While he is still talking, the sentence is translated in the background, so
+   the answer is usually already here the moment he stops. It is one extra call
+   on the same free tier; any refusal switches it off for the session, so a busy
+   model can never make the real turn slower. */
+let specOff = false;
+let specInFlight = false;
+let specTimer = null;
+let specDone = '';
+function maybeSpeculate(text, from) {
+  if (specOff || specInFlight || !LLM_PROXY || !navigator.onLine) return;
+  if (state.settings.pro !== true) return;
+  const letters = String(text || '').replace(/\s+/g, '').length;
+  if (letters < 14) return;
+  const to = from === 'ar' ? 'fr' : 'ar';
+  const key = phraseKey(text, from, to);
+  if (phraseCache.has(key) || phrasePending.has(key) || specDone === key) return;
+  clearTimeout(specTimer);
+  specTimer = setTimeout(() => { speculate(text, from, to, key); }, 450);
+}
+async function speculate(text, from, to, key) {
+  if (specOff || specInFlight || phraseCache.has(key)) return;
+  specInFlight = true;
+  specDone = key;
+  try {
+    const result = await llmRequestDirect(text, from, to, 'translate');
+    if (result && result.text) { phraseCache.set(key, result); savePhraseCache(); }
+  } catch (err) {
+    specOff = true;
+  } finally {
+    specInFlight = false;
+  }
+}
+
 function serialise(task) {
   const run = phraseQueue.then(task, task);
   phraseQueue = run.catch(() => {});
@@ -1053,7 +1179,7 @@ async function llmTranslate(text, from, to, mode) {
     return { text: hit.text, meaning: hit.meaning || '' };
   }
   if (phrasePending.has(cacheKeyValue)) return phrasePending.get(cacheKeyValue);
-  const task = serialise(() => llmRequest(text, from, to, mode));
+  const task = serialise(() => llmRequestDirect(text, from, to, mode));
   phrasePending.set(cacheKeyValue, task);
   try {
     const result = await task;
@@ -1065,7 +1191,7 @@ async function llmTranslate(text, from, to, mode) {
   }
 }
 
-async function llmRequest(text, from, to, mode) {
+async function llmRequestDirect(text, from, to, mode) {
   if (!LLM_PROXY) throw new Error('no-proxy');
   const context = (state.current && state.current.turns ? state.current.turns : [])
     .filter((turn) => turn && turn.src && turn.dst)
@@ -1318,95 +1444,6 @@ function toBase64(arrayBuffer) {
   return btoa(binary);
 }
 
-async function postProxy(body) {
-  const payload = JSON.stringify(body);
-  const useGet = payload.length < 2000 && !body.audio;
-  const response = useGet
-    ? await fetch(LLM_PROXY + '?p=' + encodeURIComponent(payload), { method: 'GET' })
-    : await fetch(LLM_PROXY, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: payload });
-  if (!response.ok) throw new Error('http ' + response.status);
-  const data = await response.json();
-  if (data && data.error) throw new Error(String(data.error));
-  return data;
-}
-
-function withDeadline(promise, ms) {
-  return new Promise((resolve) => {
-    let settled = false;
-    const timer = setTimeout(() => { if (!settled) { settled = true; resolve(null); } }, ms);
-    promise.then((value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(value);
-    }).catch(() => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(null);
-    });
-  });
-}
-
-/* «اللي سمعته» the moment the transcript lands, before the translation exists. */
-function showHeard(text) {
-  state.pendingHeard = text;
-  const card = $('lastCard');
-  if (!card) return;
-  card.hidden = false;
-  const flag = $('lastFlag');
-  if (flag) flag.textContent = 'اللي سمعته';
-  const dst = $('lastDst');
-  if (dst) { dst.textContent = text; dst.dir = 'auto'; }
-}
-
-function showRetry(heard) {
-  const card = $('lastCard');
-  if (!card) return;
-  card.hidden = false;
-  const flag = $('lastFlag');
-  if (flag) flag.textContent = 'لسه بيترجم';
-  const dst = $('lastDst');
-  if (dst) { dst.textContent = 'الترجمة اتأخرت. دوس «جرّب تاني».'; dst.dir = 'auto'; }
-  const tools = card.querySelector('.result-tools');
-  if (tools && !$('retryBtn')) {
-    const btn = document.createElement('button');
-    btn.className = 'tool-btn';
-    btn.id = 'retryBtn';
-    btn.type = 'button';
-    btn.textContent = 'جرّب تاني';
-    btn.addEventListener('click', () => {
-      btn.remove();
-      if (state.pendingHeard) {
-        const dir = scriptOf(state.pendingHeard) || 'ar';
-        const to = dir === 'ar' ? 'fr' : 'ar';
-        state.settings.pro = true;
-        translateText(state.pendingHeard, dir, to).then((dst) => {
-          const turn = { from: dir, to, src: state.pendingHeard, dst, at: Date.now(), heard: state.pendingHeard };
-          state.last = turn;
-          renderLastCard(turn);
-          speak(dst, to, {});
-        }).catch(() => { if ($('lastDst')) $('lastDst').textContent = 'لسه مش راضي، جرّب تاني بعد شوية.'; });
-      }
-    });
-    tools.appendChild(btn);
-  }
-}
-
-function audioPathAvailable() {
-  return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder && window.AudioContext);
-}
-
-function recognitionMessage(code) {
-  return RECOGNITION_MESSAGES[code] || 'حصلت مشكلة في السماع (' + code + '). جرّب تاني.';
-}
-function showMicBanner(code) {
-  if (code !== 'not-allowed' && code !== 'service-not-allowed' && code !== 'audio-capture') return;
-  const banner = $('bannerMic');
-  banner.hidden = false;
-  banner.textContent = recognitionMessage(code);
-}
-
 /* ---------------- real-estate glossary ----------------
    Two short passes. The pre-pass swaps Egyptian words that Google reads in the
    wrong sense and the Arabic spelling of Dakar place names for their real French
@@ -1631,7 +1668,7 @@ function showRetry(heard) {
   const flag = $('lastFlag');
   if (flag) flag.textContent = 'لسه بيترجم';
   const dst = $('lastDst');
-  if (dst) { dst.textContent = 'الترجمة اتأخرت. دوس «جرّب تاني».'; dst.dir = 'auto'; }
+  if (dst) { dst.textContent = 'استنى ثانية… بجيب الترجمة'; dst.dir = 'auto'; }
   const tools = card.querySelector('.result-tools');
   if (tools && !$('retryBtn')) {
     const btn = document.createElement('button');
@@ -1657,6 +1694,84 @@ function showRetry(heard) {
   }
 }
 
+function clearRetry() {
+  const btn = $('retryBtn');
+  if (btn) btn.remove();
+}
+
+/* The card says when the phone had to speak instead of the model voice, and
+   when nothing started at all, so a silent turn is never a mystery. */
+function noteNoAudio(ear) {
+  toast('الصوت مشتغلش — دوس «اسمع تاني»');
+  if (ear) setEar(ear[0], ear[1], 'الصوت مشتغلش — دوس «اسمع تاني»', 'wait');
+}
+
+/* Chrome remembers a «Block» for the microphone forever, and then the recogniser
+   dies without a word. Ask the permission state first, so a blocked mic becomes
+   a clear card with the exact steps instead of a dead button. */
+async function micPermission() {
+  try {
+    if (!navigator.permissions || !navigator.permissions.query) return 'unknown';
+    const status = await navigator.permissions.query({ name: 'microphone' });
+    return status.state;
+  } catch { return 'unknown'; }
+}
+function showMicBlocked(btn) {
+  if (btn) btn.classList.remove('is-listening');
+  const banner = $('bannerMic');
+  if (banner) {
+    banner.hidden = false;
+    banner.textContent = 'الميكروفون مقفول للتطبيق ده. دوس على علامة القفل اللي جنب العنوان في كروم ← الأذونات ← الميكروفون ← السماح، وبعدين اقفل الصفحة وافتحها تاني.';
+  }
+  setEar('ear', 'earDot', 'الميكروفون مقفول — اسمح بيه من علامة القفل وارجع دوس', 'error');
+  toast('الميكروفون مقفول');
+}
+
+let lastProblemAt = 0;
+function showProblem(message) {
+  const now = Date.now();
+  if (now - lastProblemAt < 4000) return;
+  lastProblemAt = now;
+  const banner = $('bannerMic');
+  if (banner) {
+    banner.hidden = false;
+    banner.textContent = 'حصلت مشكلة: ' + String(message || '').slice(0, 120) + ' — دوس على الزرار تاني.';
+  }
+  toast('حصلت مشكلة — دوس تاني');
+}
+
+/* When the phone's own recogniser is dead, the app records the sentence and has
+   the model write it down. It is the same turn from there on. */
+async function listenFallback(langKey, btn) {
+  if (!audioPathAvailable()) {
+    setEar('ear', 'earDot', 'السماع مش شغال على المتصفح ده. افتح اللينك من Google Chrome.', 'error');
+    if (btn) btn.classList.remove('is-listening');
+    return;
+  }
+  state.autoOn = true;
+  state.audioPathOff = false;
+  let wav = null;
+  try { wav = await captureClip(); } catch { wav = null; }
+  state.autoOn = false;
+  if (btn) btn.classList.remove('is-listening');
+  if (!wav) { setEar('ear', 'earDot', 'مسمعتش حاجة. دوس واتكلم تاني', 'idle'); return; }
+  const stopTick = waitTicker('ear', 'earDot', 'بسمع اللي قلته…');
+  let heard = '';
+  let dir = langKey;
+  try {
+    const data = await postProxy({ mode: 'audio', audio: toBase64(wav), mime: 'audio/wav' });
+    heard = String(data.heard || '').trim();
+    dir = data.dir || scriptOf(heard) || langKey;
+  } catch {
+    stopTick();
+    setEar('ear', 'earDot', 'مقدرتش أسمع. جرّب تاني', 'error');
+    return;
+  }
+  stopTick();
+  if (!heard) { setEar('ear', 'earDot', 'مسمعتش حاجة. جرّب تاني', 'idle'); return; }
+  await runTurn(heard, dir, 'single', { heardFromAudio: true });
+}
+
 function audioPathAvailable() {
   return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder && window.AudioContext);
 }
@@ -1675,7 +1790,7 @@ function toggleAuto() {
   if (audioPathAvailable() && !state.audioPathOff) listenWithAudio(); else autoListen();
 }
 
-function startTurn(langKey, options = {}) {
+async function startTurn(langKey, options = {}) {
   const repair = !!options.repair;
   const btn = repair ? $('btnRepair') : (langKey === 'ar' ? $('btnAr') : $('btnFr'));
   const allButtons = [$('btnAr'), $('btnFr'), $('btnRepair'), $('btnAuto')];
@@ -1693,7 +1808,12 @@ function startTurn(langKey, options = {}) {
   }
 
   $('bannerMic').hidden = true;
+  /* Open the audio path inside his tap, so the answer can speak itself later
+     without another tap. */
+  unlockAudio();
   acquireWakeLock();
+  const mic = await micPermission();
+  if (mic === 'denied') { showMicBlocked(btn); return; }
   state.currentLang = langKey;
   state.repairMode = repair;
   allButtons.forEach((b) => { if (b && b !== btn) b.classList.remove('is-listening'); });
@@ -1711,6 +1831,11 @@ function startTurn(langKey, options = {}) {
       btn.classList.remove('is-listening');
       setEar('ear', 'earDot', recognitionMessage(code), 'error');
       showMicBanner(code);
+    },
+    onDead: () => {
+      btn.classList.remove('is-listening');
+      setEar('ear', 'earDot', 'السماع مش شغال، هسجل وأسمعك', 'wait');
+      listenFallback(langKey, btn);
     },
     onEnd: () => { btn.classList.remove('is-listening'); }
   });
@@ -1752,10 +1877,38 @@ async function runTurn(text, from, mode, hooks = {}) {
       state.perf.modelMs = Math.round(performance.now() - modelStart);
       stopTick();
       if (!translated) {
-        /* Past four seconds: stop waiting, keep what we have, offer one tap. */
+        /* Past four seconds: keep waiting in the background and show the answer
+           the moment it lands. He never has to tap anything. */
         if (!stillMine()) return null;
         showRetry(text);
-        setEar(ear[0], ear[1], 'الترجمة اتأخرت، دوس «جرّب تاني»', 'wait');
+        setEar(ear[0], ear[1], 'لسه بترجم…', 'wait');
+        work.then((late) => {
+          if (!late || !stillMine()) return;
+          const lateTurn = { from, to, src: text, dst: late, at: Date.now(), mode, heard: hooks.heardFromAudio ? text : '', fallback: state.lastFallback === true };
+          clearRetry();
+          addTurn(lateTurn);
+          state.last = lateTurn;
+          renderLastCard(lateTurn);
+          $('btnShowText').hidden = false;
+          state.lastTiming = {
+            commitMs: Number(state.settings.commitMs) || DEFAULT_COMMIT_MS,
+            translateMs: Math.round(performance.now() - t0),
+            voiceStartMs: null,
+            from, to, at: Date.now()
+          };
+          renderDiagnostics();
+          if (state.settings.autoSpeak && !state.settings.editBeforeSpeak) {
+            setEar(ear[0], ear[1], 'بتكلم…', 'speak');
+            speak(lateTurn.dst, lateTurn.to, {}).then((res) => {
+              if (!res || !res.startedAt) noteNoAudio(ear);
+              if (stillMine()) setEar(ear[0], ear[1], 'جاهز', 'idle');
+            }).catch(() => {});
+          } else if (stillMine()) {
+            setEar(ear[0], ear[1], 'جاهز', 'idle');
+          }
+        }).catch(() => {
+          if (stillMine()) setEar(ear[0], ear[1], 'الترجمة مش راضية تيجي، دوس «جرّب تاني»', 'error');
+        });
         if (hooks.onFail) hooks.onFail(new Error('slow'));
         return null;
       }
@@ -1785,6 +1938,10 @@ async function runTurn(text, from, mode, hooks = {}) {
     setEar(ear[0], ear[1], 'بتكلم…', 'speak');
     const res = await speak(turn.dst, turn.to, {});
     voiceStart = res.startedAt ? Math.round(res.startedAt - t0) : null;
+    if (!res.startedAt) noteNoAudio(ear);
+  } else if (state.settings.autoSpeak === false && !state.soundHintShown) {
+    state.soundHintShown = true;
+    toast('الصوت مقفول — دوس «اسمع تاني» تحت الترجمة');
   }
 
   state.lastTiming = {
@@ -2114,8 +2271,9 @@ function bind() {
     });
   });
   $('setCommit').addEventListener('change', (event) => { state.settings.commitMs = Number(event.target.value) || DEFAULT_COMMIT_MS; saveSettings(); });
-  $('setFrVoice').addEventListener('change', (event) => { state.settings.frVoice = event.target.value; saveSettings(); });
-  $('setArVoice').addEventListener('change', (event) => { state.settings.arVoice = event.target.value; saveSettings(); });
+  /* One voice, so there is nothing to choose here. */
+  state.settings.frVoice = '';
+  state.settings.arVoice = '';
 
   window.addEventListener('online', updateConnection);
   window.addEventListener('offline', updateConnection);
@@ -2134,6 +2292,11 @@ function warmUp() {
 }
 
 function init() {
+  window.addEventListener('error', (event) => { showProblem((event && event.message) || 'خطأ'); });
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = event && event.reason;
+    showProblem((reason && reason.message) || String(reason || 'خطأ'));
+  });
   loadSettings();
   loadHistory();
   bind();
@@ -2164,7 +2327,7 @@ function warmProxy() {
 }
 loadPhraseCache();
 warmProxy();
-setInterval(() => { if (document.visibilityState === 'visible') warmProxy(); }, 240000);
+setInterval(() => { if (document.visibilityState === 'visible') warmProxy(); }, 90000);
 
 window.MT = { state, translateText, scriptOf, toggleAuto, cleanTranslation, llmTranslate, get LLM_PROXY() { return LLM_PROXY; }, runTurn, speak, applyFrenchTerms, applyPlaces, polishFrench, applyRegister, splitFormula };
 
