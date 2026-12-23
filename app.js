@@ -21,8 +21,8 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 /* The build, and the shell cache it belongs to. The page reloads itself the
    moment the shell cache changes, so an open tab can never keep running an old
    copy after a new build is published. */
-const BUILD = 'v28';
-const SW_BUILD = 'mon-traducteur-v28';
+const BUILD = 'v29';
+const SW_BUILD = 'mon-traducteur-v29';
 
 /* Language-model proxy. It holds the API key on the server; nothing secret ships
    in this page. Left empty until the worker is deployed: while it is empty the
@@ -1870,8 +1870,21 @@ function startRecogniser(langKey, handlers) {
    Samsung phone that recogniser gives no interim results, no end of speech and
    hangs. The microphone capture is reliable, and the proxy writes the transcript
    from the clip. */
+function raceTimeout(promise, ms, label) {
+  return Promise.race([
+    promise,
+    new Promise((resolve, reject) => setTimeout(() => reject(new Error(label || 'timeout')), ms))
+  ]);
+}
+
 async function recordClip() {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  /* A microphone that never answers must not hold the turn: Chrome can leave
+     getUserMedia pending when another app holds the mic. */
+  const stream = await raceTimeout(
+    navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }),
+    6000,
+    'mic-timeout'
+  );
   const Ctx = window.AudioContext || window.webkitAudioContext;
   const ctx = new Ctx();
   const source = ctx.createMediaStreamSource(stream);
@@ -1961,12 +1974,27 @@ async function recordAndTranslate(langKey, repair, btn) {
   });
 
   let clipResult = null;
-  const clipPromise = recordClip().then((r) => { clipResult = r; return r; }, () => ({ wav: null, reason: 'error' }));
+  let clipError = null;
+  const clipPromise = recordClip().then(
+    (r) => { clipResult = r; return r; },
+    (err) => { clipError = err; return { wav: null, reason: 'error' }; }
+  );
 
   const first = await Promise.race([
     finalPromise.then((text) => ({ kind: 'final', text })),
-    clipPromise.then((r) => ({ kind: 'clip', r }))
+    clipPromise.then((r) => ({ kind: 'clip', r })),
+    new Promise((resolve) => setTimeout(() => resolve({ kind: 'timeout' }), 15000))
   ]);
+  if (first.kind === 'timeout') {
+    settled = true;
+    speech.stop();
+    state.listening = false;
+    if (btn) btn.classList.remove('is-listening');
+    if (state.stopRecording) state.stopRecording();
+    releaseWakeLock();
+    setEar('ear', 'earDot', 'مقدرتش أسمع. اقفل الصفحة وافتحها تاني', 'error');
+    return;
+  }
   settled = true;
   speech.stop();
   state.listening = false;
@@ -1982,7 +2010,15 @@ async function recordAndTranslate(langKey, repair, btn) {
     const clip = first.kind === 'clip' ? first.r : (clipResult || await clipPromise);
     if (!clip || !clip.wav) {
       releaseWakeLock();
-      setEar('ear', 'earDot', 'مسمعتش حاجة. دوس واتكلم تاني', 'idle');
+      const name = (clipError && clipError.name) || '';
+      const message = (clipError && clipError.message) || '';
+      /* A blocked microphone is not «مسمعتش»: say what to tap. */
+      if (name === 'NotAllowedError' || name === 'SecurityError') { showMicBlocked(btn); return; }
+      if (message === 'mic-timeout') {
+        setEar('ear', 'earDot', 'الميكروفون مش بيرد. اقفل أي تطبيق تاني بيستخدمه وجرّب تاني.', 'error');
+        return;
+      }
+      setEar('ear', 'earDot', clip && clip.reason === 'nobody' ? 'مسمعتش حاجة. دوس واتكلم تاني' : 'مسمعتش حاجة. جرّب تاني', 'idle');
       return;
     }
     const stopTick = waitTicker('ear', 'earDot', 'بسمع اللي قلته…');
